@@ -54,16 +54,14 @@ build database nobody read.
 
 `--host`/`--port` override the server for the sections that name the target
 database, so a DAG job or a test run can say where it is loading without
-editing the deployed properties file. `[ets]` and the chem-comp source (`ccdb`)
-are deliberately left where the config puts them — they are different servers,
-read-only, and following the override would either fail or silently read the
-wrong data. Note `ccdb` shares the `[chemcomps]` section with the target and
-falls back to the unprefixed options, so the override pins `srchost` first.
+editing the deployed properties file. `[ets]` is deliberately left where the
+config puts it — it is a different server, read-only, and following the
+override would either fail or silently read the wrong data.
 
 | Stage | Function | What it does |
 |-------|----------|--------------|
 | dictionary | `load_dict` (`loader/dictionary.py`) | rewrite `dictionary.sql` to build `dict_new`/`validict_new`, run it, then `COPY` every `dict.*.csv` in `--dictdir` into `dict_new.<table>`. |
-| chem comps | `load_chem_comps` (`chemcomps.py`) | dump released chem comps from the `ccdb` database, load into `chemcomps` schema. |
+| chem comps | `load_chem_comps` (`chemcomps.py`) | read the released chem comps out of the wwPDB CCD (`[chemcomps] components`, the PDB mirror's `components.cif.gz`), build an entity for each, load into `chemcomps` schema. |
 | metabolomics | `load_metabolomics` + `load_meta_schema` | parse metabolomics NMR-STAR entries into the `metabolomics` schema; load `meta` extras from CSV. |
 | macromolecules | `load_macromolecules` + `fix_macromolecules` | parse macromolecule entries into the `macromolecules` schema, then cleanups. |
 | web | `load_web_schema` (`webextras.py`) | `web` schema: chemical-shift statistics (`cs_stats.sql`) + CSV extras, the time domain scan, then the API's derived tables (`webapi.sql`). |
@@ -214,7 +212,7 @@ Things to know before changing any of this:
 | `loader/shadow.py` | Build alongside and swap in: DDL rewriting, and the swap transaction. |
 | `loader/starschema.py` | The dictionary read as a schema definition: type mapping, `create_tables`. |
 | `loader/entryload.py` | pynmrstar parse + batched insert of one entry. |
-| `loader/chemcomps.py` | Dump-and-load chem comps from `ccdb`. |
+| `loader/chemcomps.py` | Chem comps from the wwPDB CCD: the mmCIF -> NMR-STAR mapping, the entities, and the load. |
 | `loader/macromol.py` | Post-load fixups for macromolecule entries. |
 | `loader/metabolomicsextras.py`, `webextras.py` | `meta` and `web` schema extras (CS stats, term/pulse lists). |
 | `loader/csvio.py` | CSV in and out: per-schema dumps and bulk loads. |
@@ -227,4 +225,36 @@ Things to know before changing any of this:
 | `tests/` | The golden harness and regression runner — see `tests/README.md`. |
 
 Note the paths in `loader.properties` (`/share/dmaziuk/...`, hosts `irukandji`,
-`octopus`, `ets.bmrb.wisc.edu`) are production-specific.
+`ets.bmrb.wisc.edu`) are production-specific.
+
+## Chem comps
+
+`loader/chemcomps.py` reads `components.cif.gz` from the PDB archive mirror
+(job 001 of the DAG keeps it current; the path is `[chemcomps] components`),
+one `data_` block at a time with gemmi -- the whole file takes over 3 GB
+parsed at once, a block at a time about 200 MB -- and keeps the components
+whose `pdbx_release_status` is `REL`. It writes a CSV per table and `load()`
+copies them into `chemcomps_new`.
+
+- **Until November 2026 they came from `ccdb`**, a database on `octopus`
+  loaded from the CCD once, on 2020-07-10, and never again: no component newer
+  than that, every `Initial_date`/`Modified_date` 2020-07-10, and Y/N in the
+  yes_no flags of `Chem_comp_atom`/`Chem_comp_bond`, which failed validation
+  in every entry an annotator copied a chem comp into.
+- **The mapping is the dictionary's** (`dict.nmrcifmatch`, linked to tags by
+  `bmrbpdbmatchid`), written out in `CHEM_COMP` and the tables after it,
+  with transform code 10 (`flag()`) turning Y/N into yes/no. The columns
+  ccdb filled outside that mapping are filled the same way (`ID`,
+  `BMRB_code`, `PDB_code`, `Provenance`, `InChI_code`), and the atom counts,
+  which the CCD has dropped, are counted. The dictionary spells two items
+  `pdbx_*_coordinate_details`; the CCD has `pdbx_*_coordinates_details`.
+- **The entities copy ccdb's**: one `entity_<ID>` saveframe per chem comp,
+  with an `Entity_comp_index` row, a common name and two systematic names (the
+  name, and the three-letter code). ccdb wrote each name row twice and kept
+  name rows for entities it did not release; neither is reproduced.
+- **Checked against ccdb** (a `pg_dump` of the live schema, November 2026):
+  for every component the CCD has not modified since 2020-07-10, every table
+  matches apart from the intended differences (the flags, the dates,
+  `Aromatic`, `Mon_nstd_flag`, the framecode, the duplicate names) and a
+  couple of dozen components the CCD remediated without moving their
+  modified date.

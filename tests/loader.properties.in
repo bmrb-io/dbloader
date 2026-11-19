@@ -54,8 +54,10 @@ password =
 schema = metabolomics
 entrydir = @TESTS@/build/entries/metabolomics
 
-# the ccdb source database is not reachable from here, so this section exists
-# only so the `bmrbeverything` dump (which covers every schema) can run
+# The regression doesn't load chem comps (with __main__.py, pass --no-chemcomps); this section
+# exists so the `bmrbeverything` dump (which covers every schema) can run. To
+# load them, add `components = ` and the path of a copy of the CCD's
+# components.cif.gz.
 #
 [chemcomps]
 engine = @ENGINE@

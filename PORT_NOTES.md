@@ -26,7 +26,8 @@ loader/
   csvio.py      NEW    csvdump.py + csvdump_better.py + csvload.py, merged
   dictionary.py        load dict schema
   entries.py           entry discovery + load (via starobj)
-  chemcomps.py         ccdb dump-and-load (via starobj)
+  chemcomps.py         ccdb dump-and-load (via starobj); since November 2026
+                       read from the CCD instead (see CLAUDE.md, Chem comps)
   macromol.py          post-load fixups
   webextras.py         web schema + CS stats
   metabolomicsextras.py  meta schema
@@ -91,8 +92,9 @@ paths, the connection layer, the CSV loader, the three dump layouts, and
 starobj's own Python 3 conversion.
 
 **Not covered, because the external systems are not reachable from here**
-(deferred by design, MODERNIZATION_PLAN.md §6): `chemcomps.py` needs the ccdb
-database on `octopus`; `ets.py`, and with it the three ETS-fed tables in
+(deferred by design, MODERNIZATION_PLAN.md §6): `chemcomps.py` needed the ccdb
+database on `octopus` (it reads the CCD now, and was checked against the live
+schema when it did -- see CLAUDE.md); `ets.py`, and with it the three ETS-fed tables in
 `webextras.py`, needs the tracking database on `ets.bmrb.wisc.edu`. The rest of
 the web schema, the `meta` schema and `macromol.fixup` are exercised (they run
 clean and load the expected row counts) but not diffed against a golden.
@@ -136,14 +138,16 @@ Deliberate, in the order they matter.
 5. **`chemcomps.py`: CSVs for unknown tables are skipped, not loaded.** `load()`
    warned `"%s.csv not in tables, skipping"` and then loaded the file anyway.
    No table had been created for it (`create_tables` is called with
-   `tables = TABLES`), so the `\copy` could only fail. **Unverified** (needs ccdb).
+   `tables = TABLES`), so the `\copy` could only fail. Now an error: the CSVs
+   are written by `build()`, so one for an unknown table is a bug.
 
 6. **`chemcomps.py`: `fix_entry_id` no longer re-runs a stale statement.** The
    `if/elif` chain assigning `sql` had no final `else`; a table outside every
    listed group would have re-executed the previous table's `UPDATE` against
    itself. In practice `iter_tags` only yields tables in `TABLES`, so the chain
    was exhaustive — the last branch is now `else` so it stays that way.
-   **Unverified** (needs ccdb).
+   Gone since: `build()` writes each row's `Entry_ID`, so there is nothing to
+   fix up.
 
 7. **`psql` and `pg_dump` are configurable.** They were hard-coded to
    `/bin/psql` and `/bin/pg_dump`, with the real production paths
@@ -334,7 +338,8 @@ that are worth acting on independently of this port:
 
 ## Follow-on work
 
-- Run the regression on a host with ccdb and ETS to close items 3–6 and 14.
+- Run the regression on a host with ETS to close items 3, 4 and 14 (5 and 6
+  are settled: chem comps no longer come from ccdb).
 - A golden for `macromol.fixup` — the one stage that runs here but is not
   diffed. It needs the fixup added to `tests/load_entries.py` and the entry
   goldens rebuilt.

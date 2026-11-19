@@ -7,6 +7,8 @@
 #
 psycopg2-binary
 pynmrstar
+# loader/chemcomps.py: reads the wwPDB chemical component dictionary (mmCIF).
+gemmi
 # loader/uniprot.py: SIFTS and UniProt lookups.  Installed with pynmrstar
 # anyway; named because this uses it directly.
 requests

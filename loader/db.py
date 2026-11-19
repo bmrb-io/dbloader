@@ -78,26 +78,10 @@ def repoint(config, host=None, port=None, database=None, verbose=False):
     Which database a release lands in is the thing an operator wants to state
     at the point of use -- a condor job, a test run against a scratch host --
     rather than by editing a deployed properties file.
-
-    The chem-comp source (`ccdb`) is pinned first.  It shares the [chemcomps]
-    section with the target and falls back to the unprefixed options when its
-    own `src*` ones are unset, so moving the target would drag the source along
-    with it, to a server that has no ccdb.  Writing the current value into
-    `srchost` before the override keeps it where it was.  `srcdatabase` is
-    always set explicitly, so it needs no such protection.
     """
 
     if host is None and port is None and database is None:
         return
-
-    if config.has_section("chemcomps"):
-        for (src, opt, val) in (("srchost", "host", host), ("srcport", "port", port)):
-            if val is not None and not config.has_option("chemcomps", src) \
-                    and config.has_option("chemcomps", opt):
-                config.set("chemcomps", src, config.get("chemcomps", opt))
-                if verbose:
-                    sys.stdout.write("chemcomps: pinning source %s to %s\n"
-                                     % (src, config.get("chemcomps", src),))
 
     for section in TARGET_SECTIONS:
         if not config.has_section(section):

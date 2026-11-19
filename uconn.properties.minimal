@@ -103,25 +103,11 @@ entrydir = /projects/BMRB/public/entry_directories/macromolecules
 schema = metabolomics
 entrydir = /projects/BMRB/public/entry_directories/metabolomics
 
-# Chem comps are dumped out of a separate database that also holds the
-# unreleased ones, and loaded into this one. src* is that source; it is not
-# the database being reloaded, so reload_db.py leaves it alone.
-#
-# srchost is stated rather than left to be inferred. repoint() pins it to
-# whatever `host` this section resolves to before applying --host, so that
-# moving the target does not drag the source along -- but with `host` coming
-# from [DEFAULT] that made the ccdb server an invisible consequence of a line
-# forty lines up, and, under condor, of which machine the job landed on. It is
-# the same value either way; the point is that it now says so.
-#
-# `localhost` here means the machine running the loader, NOT the --host the
-# release is being written to. If ccdb ever lives somewhere else, or the load
-# jobs stop running on the ccdb server, this is the line to change.
+# Chem comps are read from the wwPDB chemical component dictionary, in the
+# copy of the PDB archive job 001 mirrors.
 [chemcomps]
 schema = chemcomps
-srcdatabase = ccdb
-srchost = localhost
-srcuser = bmrb
+components = /projects/BMRB/public/ftp/pub/pdb/data/monomers/components.cif.gz
 
 # Only works if `web` is a schema in the same database as `macromolecules`:
 # cs_stats.sql reads the macromolecule tables directly and hardcodes both

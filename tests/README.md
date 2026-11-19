@@ -39,8 +39,10 @@ case where the old loader hid a defect (see `../PORT_NOTES.md` and
 
 `Spectral_*` is excepted only in `macromolecules`: both tables exist in
 `metabolomics` too and match exactly there, so excepting them in both would
-give up real coverage. `chemcomps` and most of `web` are not covered — they
-need ccdb and the ETS tracking database, deferred by design.
+give up real coverage. `chemcomps` and most of `web` are not covered: the
+chem comps were checked once against the live schema instead (see
+`../CLAUDE.md`, Chem comps), and the web stage needs the ETS tracking
+database, deferred by design.
 
 ## Setup
 
@@ -244,8 +246,8 @@ is the only thing stubbed; everything else is the real code path.
 
 ## What's still missing
 
-- **ccdb / ETS access** for the chemcomps and ETS/web stages, and the
-  behaviour changes that depend on them (PORT_NOTES.md items 3–6).
+- **ETS access** for the ETS/web stages, and the behaviour changes that
+  depend on it (PORT_NOTES.md items 3, 4 and 14).
 - **A golden for `macromol.fixup`** — the one stage that runs here but is not
   diffed. (The CSV dump path is covered: `regression.sh dumps`.)
 - **A corpus with non-ASCII bytes.** Both archives are pure ASCII, so nothing
