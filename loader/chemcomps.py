@@ -501,6 +501,7 @@ def load(config, where, verbose=False):
         starschema.create_tables(conn, schema, shadow.dict_schema(conn, config),
                                  use_types=True, only=TABLES, verbose=verbose)
 
+    loaded = []
     for f in sorted(glob.glob(os.path.join(indir, "*.csv"))):
         table = os.path.splitext(os.path.split(f)[1])[0]
         # no table was created for these, so loading one would just fail
@@ -512,6 +513,36 @@ def load(config, where, verbose=False):
         if not db.copy_from_csv(dsn, filename=f, schema=schema, table=table,
                                 config=config, verbose=verbose):
             raise Exception("failed to load %s into %s" % (f, schema,))
+        loaded.append(table)
+
+    add_indexes(dsn, schema, loaded, verbose=verbose)
+
+
+# The column each saveframe table is looked up by. Every other table is looked
+# up by Sf_ID.
+FRAME_KEYS = {"Chem_comp": "ID", "Entity": "Nonpolymer_comp_ID"}
+
+
+def add_indexes(dsn, schema, tables, verbose=False):
+    """Indexes the columns the API looks chem comps up by
+    (bmrbapi/utils/querymod.py, create_chemcomp_from_db): each saveframe by
+    its chem comp's ID, and each loop's rows by Sf_ID. Without them every
+    lookup is a full scan of the table -- a third of a second for each chem
+    comp in Chem_comp_atom and Chem_comp_bond alone -- and the API's reload
+    (job 401), which looks up every chem comp, takes hours. Only the tables
+    with rows (tables) are indexed; the empty ones are scanned in no time."""
+
+    with db.connection(dsn, autocommit=True) as conn:
+        with conn.cursor() as curs:
+            for table in tables:
+                sql = "create index on %s (%s)" % (db.qualified(schema, table),
+                                                   db.quote(FRAME_KEYS.get(table, "Sf_ID")),)
+                if verbose:
+                    sys.stdout.write(sql + "\n")
+                curs.execute(sql)
+                # so the planner uses them straight away, rather than once
+                # autovacuum gets round to the new tables
+                curs.execute("analyze %s" % (db.qualified(schema, table),))
 
 
 ####################################################################################################
