@@ -516,13 +516,15 @@ END;
 
 -- Clean up
 DROP FUNCTION web.clean_title(varchar);
-GRANT ALL PRIVILEGES ON TABLE web.instant_extra_search_terms to web;
+-- web only reads these. It used to be granted ALL here, which let the API's
+-- read-only role truncate the instant search tables.
+GRANT SELECT ON TABLE web.instant_extra_search_terms to web;
 GRANT ALL PRIVILEGES ON TABLE web.instant_extra_search_terms to bmrb;
-GRANT ALL PRIVILEGES ON TABLE web.instant_cache to web;
+GRANT SELECT ON TABLE web.instant_cache to web;
 GRANT ALL PRIVILEGES ON TABLE web.instant_cache to bmrb;
-GRANT ALL PRIVILEGES ON TABLE web.metabolomics_summary to web;
+GRANT SELECT ON TABLE web.metabolomics_summary to web;
 GRANT ALL PRIVILEGES ON TABLE web.metabolomics_summary to bmrb;
-GRANT ALL PRIVILEGES ON TABLE web.pdb_link to web;
+GRANT SELECT ON TABLE web.pdb_link to web;
 GRANT ALL PRIVILEGES ON TABLE web.pdb_link to bmrb;
 
 -- Update planner statistics for the tables this script just built. A bare

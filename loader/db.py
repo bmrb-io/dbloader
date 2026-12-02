@@ -285,10 +285,17 @@ def add_ro_grants(dsn, schema, user, config=None, verbose=False):
     """Grant the read-only web user select on everything in `schema`."""
 
     sqls = ("grant usage on schema %s to %s",
+            # Revoke first, so that the user ends up with exactly SELECT however
+            # the schema was granted before -- grants are additive, and earlier
+            # versions of this function (and webapi.sql) gave it more.
+            "revoke all on all tables in schema %s from %s",
             "grant select on all tables in schema %s to %s",
             "alter default privileges in schema %s grant select on tables to %s",
-            "grant usage on all sequences in schema %s to %s",
-            "alter default privileges in schema %s grant usage on sequences to %s",)
+            # SELECT, not USAGE: USAGE allows nextval(), which is a write.
+            "revoke all on all sequences in schema %s from %s",
+            "grant select on all sequences in schema %s to %s",
+            "alter default privileges in schema %s revoke all on sequences from %s",
+            "alter default privileges in schema %s grant select on sequences to %s",)
 
     for sql in sqls:
         if not psql_command(dsn, sql % (schema, user,), config=config, verbose=verbose)[0]:
