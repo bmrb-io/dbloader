@@ -161,6 +161,29 @@ EXCEPTION WHEN OTHERS THEN
 END
 $func$  LANGUAGE plpgsql IMMUTABLE;
 
+-- A Sample_condition_variable temperature in K, or NULL. Values in degrees C are converted, a unit
+-- in the value itself ("298K", "37 C") takes precedence over Val_units, and a decimal comma
+-- ("293,15") is read as a point. Any other unit, a range ("298-303") or a blank gives NULL. This
+-- used to keep only values with Val_units 'K' that were plain numbers, which dropped 13 shift lists
+-- in the 2026-11 release.
+--
+-- The same rule as temperature_k() in BMRB-API's bmrbapi/mcp/semantics.py; keep the two in step.
+-- The body is SQL-standard (RETURN, not a quoted string) so that it is parsed here and refers to
+-- convert_to_numeric by OID: a quoted body would keep naming the shadow schema it was created in,
+-- and break once the swap renames it. ASCII only: \u00b0 is the degree sign.
+CREATE OR REPLACE FUNCTION web.temperature_k(val text, units text)
+  RETURNS numeric
+  LANGUAGE sql IMMUTABLE
+RETURN CASE
+    WHEN replace(val, ',', '.') ~* '^\s*[0-9.]+\s*\u00b0?\s*C\s*$' OR units ~* '^\s*\u00b0?\s*C(elsius)?\s*$'
+        THEN web.convert_to_numeric(regexp_replace(replace(val, ',', '.'),
+                                                   '^\s*([0-9]+(\.[0-9]+)?)\s*(\u00b0?\s*[CK])?\s*$', '\1', 'i'))
+             + 273.15
+    WHEN replace(val, ',', '.') ~* '^\s*[0-9.]+\s*K\s*$' OR units ~* '^\s*K(elvin)?\s*$'
+        THEN web.convert_to_numeric(regexp_replace(replace(val, ',', '.'),
+                                                   '^\s*([0-9]+(\.[0-9]+)?)\s*(\u00b0?\s*[CK])?\s*$', '\1', 'i'))
+END;
+
 DROP MATERIALIZED VIEW IF EXISTS web.chem_shifts_tmp;
 CREATE MATERIALIZED VIEW web.chem_shifts_tmp AS
 SELECT cs."Entry_ID"                          AS "Atom_chem_shift.Entry_ID",
@@ -175,7 +198,7 @@ SELECT cs."Entry_ID"                          AS "Atom_chem_shift.Entry_ID",
        "Ambiguity_code"::int                  AS "Atom_chem_shift.Ambiguity_code",
        "Assigned_chem_shift_list_ID"::integer AS "Atom_chem_shift.Assigned_chem_shift_list_ID",
        web.convert_to_numeric(ph."Val")       AS "Sample_conditions.pH",
-       web.convert_to_numeric(temp."Val")     AS "Sample_conditions.Temperature_K",
+       web.temperature_k(temp."Val", temp."Val_units") AS "Sample_conditions.Temperature_K",
        'macromolecules'                       AS database
 FROM macromolecules."Atom_chem_shift" AS cs
          LEFT JOIN macromolecules."Assigned_chem_shift_list" AS csf
@@ -185,7 +208,7 @@ FROM macromolecules."Atom_chem_shift" AS cs
                       ph."Entry_ID" = cs."Entry_ID" AND ph."Type" = 'pH'
          LEFT JOIN macromolecules."Sample_condition_variable" AS temp
                    ON csf."Sample_condition_list_ID" = temp."Sample_condition_list_ID" AND
-                      temp."Entry_ID" = cs."Entry_ID" AND temp."Type" = 'temperature' AND temp."Val_units" = 'K'
+                      temp."Entry_ID" = cs."Entry_ID" AND temp."Type" = 'temperature'
 UNION
 SELECT cs."Entry_ID"                          AS "Atom_chem_shift.Entry_ID",
        "Entity_ID"::integer                   AS "Atom_chem_shift.Entity_ID",
@@ -199,7 +222,7 @@ SELECT cs."Entry_ID"                          AS "Atom_chem_shift.Entry_ID",
        "Ambiguity_code"                       AS "Atom_chem_shift.Ambiguity_code",
        "Assigned_chem_shift_list_ID"::integer AS "Atom_chem_shift.Assigned_chem_shift_list_ID",
        web.convert_to_numeric(ph."Val")       AS "Sample_conditions.pH",
-       web.convert_to_numeric(temp."Val")     AS "Sample_conditions.Temperature_K",
+       web.temperature_k(temp."Val", temp."Val_units") AS "Sample_conditions.Temperature_K",
        'metabolomics'                         AS database
 FROM metabolomics."Atom_chem_shift" AS cs
          LEFT JOIN metabolomics."Assigned_chem_shift_list" AS csf
@@ -209,13 +232,16 @@ FROM metabolomics."Atom_chem_shift" AS cs
                       ph."Entry_ID" = cs."Entry_ID" AND ph."Type" = 'pH'
          LEFT JOIN metabolomics."Sample_condition_variable" AS temp
                    ON csf."Sample_condition_list_ID" = temp."Sample_condition_list_ID" AND
-                      temp."Entry_ID" = cs."Entry_ID" AND temp."Type" = 'temperature' AND temp."Val_units" = 'K';
+                      temp."Entry_ID" = cs."Entry_ID" AND temp."Type" = 'temperature';
 CREATE INDEX ON web.chem_shifts_tmp USING gin ("Atom_chem_shift.Atom_ID" gin_trgm_ops);
 CREATE INDEX ON web.chem_shifts_tmp (database, "Atom_chem_shift.Atom_type", "Atom_chem_shift.Val");
 CREATE INDEX ON web.chem_shifts_tmp (database, "Atom_chem_shift.Comp_ID", "Atom_chem_shift.Val");
 CREATE INDEX ON web.chem_shifts_tmp (database, "Atom_chem_shift.Val");
 CREATE INDEX ON web.chem_shifts_tmp (database, "Sample_conditions.pH");
 CREATE INDEX ON web.chem_shifts_tmp (database, "Sample_conditions.Temperature_K");
+-- For looking up the shifts of particular entries (the MCP tools): without it, that reads every
+-- shift of the residue or atom asked about
+CREATE INDEX ON web.chem_shifts_tmp (database, "Atom_chem_shift.Entry_ID");
 CREATE INDEX cluster_index_tmp ON web.chem_shifts_tmp (database, "Atom_chem_shift.Atom_type",
                                                        "Atom_chem_shift.Atom_ID",
                                                        "Atom_chem_shift.Comp_ID", "Atom_chem_shift.Val",
