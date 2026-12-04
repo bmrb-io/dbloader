@@ -217,8 +217,13 @@ def _rewrite_ddl(lines, old):
 
     assert old in ("macromolecules", "metabolomics")
 
-    drop_pat = re.compile(r"^drop\s+(?:\S+\s+)?(\S+)\s+(\S+);$", re.IGNORECASE)
-    #                         DROP MATERIALIZED VIEW web.hupo_psi_id;
+    # The object type is kept whole: "DROP VIEW" on a materialized view is an
+    # error, IF EXISTS or not. A function's name carries its signature, which
+    # has spaces once its arguments are named:
+    #     DROP MATERIALIZED VIEW web.chem_shifts;
+    #     DROP FUNCTION web.temperature_k(val text, units text);
+    drop_pat = re.compile(r"^drop\s+(materialized\s+view|foreign\s+table|\S+)\s+"
+                          r"([^\s(]+(?:\(.*\))?);$", re.IGNORECASE)
     create_pat = re.compile(r"^create\s+(\S+)\s+(\S+)", re.IGNORECASE)
 
     firstline = True
@@ -243,7 +248,7 @@ def _rewrite_ddl(lines, old):
             m = drop_pat.search(line)
             if not m:
                 raise Exception("DROP no match: %s" % (line,))
-            (what, name) = (m.group(1).upper(), m.group(2))
+            (what, name) = (" ".join(m.group(1).split()).upper(), m.group(2))
 
             # strip the "main" schema
             if what == "TABLE":
@@ -255,7 +260,7 @@ def _rewrite_ddl(lines, old):
                     yield "DROP SCHEMA IF EXISTS %s CASCADE;" % (name,)
             # else add "if exists" and "cascade"
             else:
-                yield "DROP %s IF EXISTS %s CASCADE;" % (m.group(1), name,)
+                yield "DROP %s IF EXISTS %s CASCADE;" % (what, name,)
             continue
 
         if line.upper().startswith("CREATE"):
