@@ -1,5 +1,6 @@
 -- The derived tables the BMRB-API queries: query_grid, chem_shifts,
--- instant_cache, instant_extra_search_terms, metabolomics_summary.
+-- aromatic_ring_pairs, instant_cache, instant_extra_search_terms,
+-- metabolomics_summary.
 --
 -- This was BMRB-API's server/wsgi/bmrbapi/reloaders/sql/initialize.sql, run as
 -- a separate condor job after the reload had finished. It is here because it
@@ -254,6 +255,111 @@ BEGIN;
 DROP MATERIALIZED VIEW IF EXISTS web.chem_shifts;
 ALTER MATERIALIZED VIEW web.chem_shifts_tmp RENAME TO chem_shifts;
 ALTER INDEX web.cluster_index_tmp RENAME TO cluster_index;
+END;
+
+-- The two sides of every Phe and Tyr ring, side by side: for the MCP tool that counts rings in slow
+-- exchange (ring flips slow on the NMR time scale, so the two sides have different shifts). One row
+-- per ring, per assigned shift list, per side pair: delta (HD1/HD2, CD1/CD2) and epsilon (HE1/HE2,
+-- CE1/CE2). It stores what was deposited and decides nothing: the tool applies the criteria.
+--
+-- How the pairs are deposited (2026-12 release): a ring whose sides are not resolved is given as
+-- both atoms with the same value, or as atom 1 alone, or now and then as atom 2 alone; resolved
+-- sides as two different values. Ambiguity codes are mostly 1, 3 or blank, whichever the case.
+-- No pseudo-atom names (HD%, QD) are left in the archive. So n_reported (0, 1 or 2) and the two
+-- values are what tells the cases apart, never the code alone.
+--
+-- Every Phe and Tyr residue with any shift in a list gets its four rows, so that a ring with no
+-- ring shifts at all (broadened out in intermediate exchange, or simply not assigned) is still
+-- there, with n_reported 0. list_assigns_nucleus says whether the shift list assigns any Phe/Tyr
+-- ring side of that nucleus, to tell those two apart. An atom deposited more than once in a list
+-- counts once when the values agree; when they don't, its value is left out (NULL) and
+-- conflicting_values is set -- the same rule as the MCP aggregate_shifts tool. pH and temperature
+-- are those of the shift list's sample conditions, as in web.chem_shifts.
+DROP MATERIALIZED VIEW IF EXISTS web.aromatic_ring_pairs_tmp;
+CREATE MATERIALIZED VIEW web.aromatic_ring_pairs_tmp AS
+WITH ring_residue_shifts AS (
+    SELECT cs."Entry_ID", cs."Assigned_chem_shift_list_ID", cs."Entity_assembly_ID", cs."Entity_ID",
+           cs."Comp_index_ID", cs."Comp_ID", cs."Atom_ID",
+           web.convert_to_numeric(cs."Val")                     AS val,
+           web.convert_to_numeric(cs."Val_err")                 AS val_err,
+           web.convert_to_numeric(cs."Ambiguity_code")::integer AS ambiguity_code
+    FROM macromolecules."Atom_chem_shift" AS cs
+    WHERE cs."Comp_ID" IN ('PHE', 'TYR')
+),
+ring_residues AS (
+    SELECT DISTINCT "Entry_ID", "Assigned_chem_shift_list_ID", "Entity_assembly_ID", "Entity_ID",
+                    "Comp_index_ID", "Comp_ID"
+    FROM ring_residue_shifts
+),
+ring_atoms AS (
+    SELECT "Entry_ID", "Assigned_chem_shift_list_ID", "Entity_assembly_ID", "Comp_index_ID", "Atom_ID",
+           min(val) AS val, count(DISTINCT val) AS distinct_values, min(val_err) AS val_err,
+           min(ambiguity_code) AS ambiguity_code
+    FROM ring_residue_shifts
+    WHERE "Atom_ID" IN ('HD1', 'HD2', 'CD1', 'CD2', 'HE1', 'HE2', 'CE1', 'CE2') AND val IS NOT NULL
+    GROUP BY "Entry_ID", "Assigned_chem_shift_list_ID", "Entity_assembly_ID", "Comp_index_ID", "Atom_ID"
+),
+side_pairs (position, nucleus, atom1, atom2) AS (
+    VALUES ('delta', 'H', 'HD1', 'HD2'), ('delta', 'C', 'CD1', 'CD2'),
+           ('epsilon', 'H', 'HE1', 'HE2'), ('epsilon', 'C', 'CE1', 'CE2')
+),
+list_conditions AS (
+    SELECT acl."Entry_ID", acl."ID",
+           max(web.convert_to_numeric(scv."Val")) FILTER (WHERE scv."Type" = 'pH') AS ph,
+           max(web.temperature_k(scv."Val", scv."Val_units")) FILTER (WHERE scv."Type" = 'temperature')
+               AS temperature_k
+    FROM macromolecules."Assigned_chem_shift_list" AS acl
+             LEFT JOIN macromolecules."Sample_condition_variable" AS scv
+                       ON scv."Entry_ID" = acl."Entry_ID" AND
+                          scv."Sample_condition_list_ID" = acl."Sample_condition_list_ID"
+    GROUP BY acl."Entry_ID", acl."ID"
+),
+pairs AS (
+    SELECT r."Entry_ID"                                       AS entry_id,
+           r."Assigned_chem_shift_list_ID"::integer           AS assigned_chem_shift_list_id,
+           r."Entity_assembly_ID"::integer                    AS entity_assembly_id,
+           r."Entity_ID"::integer                             AS entity_id,
+           r."Comp_index_ID"::integer                         AS comp_index_id,
+           r."Comp_ID"                                        AS comp_id,
+           p.position, p.nucleus, p.atom1, p.atom2,
+           CASE WHEN a1.distinct_values = 1 THEN a1.val END  AS val1,
+           CASE WHEN a2.distinct_values = 1 THEN a2.val END  AS val2,
+           a1.val_err AS val_err1, a2.val_err AS val_err2,
+           a1.ambiguity_code AS ambiguity_code1, a2.ambiguity_code AS ambiguity_code2,
+           coalesce((a1.distinct_values = 1)::integer, 0) + coalesce((a2.distinct_values = 1)::integer, 0)
+                                                              AS n_reported,
+           CASE WHEN a1.distinct_values = 1 AND a2.distinct_values = 1 THEN abs(a1.val - a2.val) END
+                                                              AS difference,
+           coalesce(a1.distinct_values > 1 OR a2.distinct_values > 1, false) AS conflicting_values,
+           c.ph, c.temperature_k
+    FROM ring_residues AS r
+             CROSS JOIN side_pairs AS p
+             LEFT JOIN ring_atoms AS a1
+                       ON a1."Entry_ID" = r."Entry_ID" AND
+                          a1."Assigned_chem_shift_list_ID" = r."Assigned_chem_shift_list_ID" AND
+                          a1."Entity_assembly_ID" IS NOT DISTINCT FROM r."Entity_assembly_ID" AND
+                          a1."Comp_index_ID" = r."Comp_index_ID" AND a1."Atom_ID" = p.atom1
+             LEFT JOIN ring_atoms AS a2
+                       ON a2."Entry_ID" = r."Entry_ID" AND
+                          a2."Assigned_chem_shift_list_ID" = r."Assigned_chem_shift_list_ID" AND
+                          a2."Entity_assembly_ID" IS NOT DISTINCT FROM r."Entity_assembly_ID" AND
+                          a2."Comp_index_ID" = r."Comp_index_ID" AND a2."Atom_ID" = p.atom2
+             LEFT JOIN list_conditions AS c
+                       ON c."Entry_ID" = r."Entry_ID" AND c."ID" = r."Assigned_chem_shift_list_ID"
+)
+SELECT pairs.*,
+       bool_or(n_reported > 0 OR conflicting_values)
+           OVER (PARTITION BY entry_id, assigned_chem_shift_list_id, nucleus)
+           AS list_assigns_nucleus
+FROM pairs;
+CREATE INDEX ON web.aromatic_ring_pairs_tmp (comp_id, position, nucleus);
+CREATE INDEX ON web.aromatic_ring_pairs_tmp (temperature_k);
+CREATE INDEX ON web.aromatic_ring_pairs_tmp (entry_id);
+ANALYZE web.aromatic_ring_pairs_tmp;
+
+BEGIN;
+DROP MATERIALIZED VIEW IF EXISTS web.aromatic_ring_pairs;
+ALTER MATERIALIZED VIEW web.aromatic_ring_pairs_tmp RENAME TO aromatic_ring_pairs;
 END;
 
 -- Now start with the instant search...
@@ -552,15 +658,18 @@ GRANT SELECT ON TABLE web.metabolomics_summary to web;
 GRANT ALL PRIVILEGES ON TABLE web.metabolomics_summary to bmrb;
 GRANT SELECT ON TABLE web.pdb_link to web;
 GRANT ALL PRIVILEGES ON TABLE web.pdb_link to bmrb;
+GRANT SELECT ON TABLE web.aromatic_ring_pairs to web;
+GRANT ALL PRIVILEGES ON TABLE web.aromatic_ring_pairs to bmrb;
 
 -- Update planner statistics for the tables this script just built. A bare
 -- ANALYZE (as this was) analyzes every table in the database, including the
 -- shared catalogs -- pg_authid, pg_database and the like -- which the loader
 -- role does not own, so it warned about each one and analyzed nothing extra
--- of any use. Name the five instead; the schema is rewritten to the shadow
+-- of any use. Name the six instead; the schema is rewritten to the shadow
 -- along with every other reference in this file.
 ANALYZE web.query_grid;
 ANALYZE web.chem_shifts;
+ANALYZE web.aromatic_ring_pairs;
 ANALYZE web.metabolomics_summary;
 ANALYZE web.instant_extra_search_terms;
 ANALYZE web.instant_cache;
